@@ -38,6 +38,8 @@ Mojo is required to run the local training loops. The recommended way to install
 
 For detailed installation options and OS-specific instructions, refer to the [official Modular documentation](https://docs.modular.com/).
 
+On macOS with Apple Silicon, the same steps work: `pixi.toml` also lists the `osx-arm64` platform. This was tested with Mojo 0.26.2.
+
 ---
 
 ## Technical Spike: Local Training Loop
