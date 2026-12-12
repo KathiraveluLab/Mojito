@@ -41,12 +41,26 @@ def test_get_parameter_delta_multi_round() raises:
         assert_almost_equal(delta[i], Float32(-0.0001), atol=1e-7)
 
 
+def test_get_parameter_delta_per_index() raises:
+    var n = 21
+    var client = FederatedClient(n, 0.01)
+    var snapshot = List[Float32](capacity=n)
+    for i in range(n):
+        snapshot.append(Float32(i))
+        client.weights[i] = Float32(3 * i)
+
+    var delta = client.get_parameter_delta(snapshot)
+    assert_equal(len(delta), n)
+    for i in range(n):
+        assert_almost_equal(delta[i], Float32(2 * i))
+
+
 def test_get_parameter_delta_length_mismatch_raises() raises:
     var client = FederatedClient(16, 0.01)
     var wrong_snapshot = List[Float32](capacity=15)
     wrong_snapshot.resize(15, 0.01)
 
-    with assert_raises():
+    with assert_raises(contains="length mismatch"):
         _ = client.get_parameter_delta(wrong_snapshot)
 
 
