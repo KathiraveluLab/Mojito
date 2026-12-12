@@ -37,14 +37,33 @@ struct FederatedClient:
         for i in range(simd_end, n):
             self.weights[i] -= step
 
-    fn get_parameter_delta(self, original_weights: List[Float32]) -> List[Float32]:
+    fn get_parameter_delta(self, original_weights: List[Float32]) raises -> List[Float32]:
         """
         Calculates the delta (w_new - w_old) to be sent back to the orchestrator.
         This is the ONLY data that leaves the local environment.
         """
-        var delta = List[Float32](capacity=len(self.weights))
-        for i in range(len(self.weights)):
-            delta.append(self.weights[i] - original_weights[i])
+        var n = len(self.weights)
+        if len(original_weights) != n:
+            raise Error(
+                "Weight length mismatch: expected "
+                + String(n)
+                + ", got "
+                + String(len(original_weights))
+            )
+
+        var delta = List[Float32](capacity=n)
+        delta.resize(n, 0.0)
+
+        var curr_ptr = self.weights.unsafe_ptr()
+        var orig_ptr = original_weights.unsafe_ptr()
+        var out_ptr = delta.unsafe_ptr()
+
+        var simd_end = n - (n % 8)
+        for i in range(0, simd_end, 8):
+            out_ptr.store[8](i, curr_ptr.load[8](i) - orig_ptr.load[8](i))
+        for i in range(simd_end, n):
+            delta[i] = self.weights[i] - original_weights[i]
+
         return delta^
 
 fn main():
