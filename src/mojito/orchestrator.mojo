@@ -1,13 +1,31 @@
-from std.collections import List
+from std.collections import List, Optional
+from std.math import isinf, isnan
 from .aggregator import AggregationReport, ClientUpdate, FedAvg, apply_update
 from .local_training import FederatedClient
+from .privacy import privatize_delta
 from .registry import ClientRegistry
+
+
+struct PrivacyConfig(Copyable, Movable):
+    var clip_norm: Float32
+    var noise_multiplier: Float32
+
+    fn __init__(out self, clip_norm: Float32, noise_multiplier: Float32) raises:
+        if clip_norm <= 0.0:
+            raise Error("PrivacyConfig: clip_norm must be positive")
+        if noise_multiplier < 0.0:
+            raise Error("PrivacyConfig: noise_multiplier must not be negative")
+        self.clip_norm = clip_norm
+        self.noise_multiplier = noise_multiplier
+
 
 trait RoundClient(Copyable, Movable):
     fn id(self) -> String:
         ...
+
     fn run_round(mut self, global_weights: List[Float32]) raises -> ClientUpdate:
         ...
+
 
 struct LocalClientRunner(RoundClient, Copyable, Movable):
     var client_id: String
@@ -16,6 +34,8 @@ struct LocalClientRunner(RoundClient, Copyable, Movable):
     var labels: List[Float32]
     var epochs: Int
     var batch_size: Int
+    var privacy: Optional[PrivacyConfig]
+
     fn __init__(
         out self,
         client_id: String,
@@ -24,6 +44,7 @@ struct LocalClientRunner(RoundClient, Copyable, Movable):
         var labels: List[Float32],
         epochs: Int,
         batch_size: Int,
+        privacy: Optional[PrivacyConfig] = None,
     ) raises:
         if len(client_id) == 0 or epochs < 1 or batch_size < 1 or len(labels) == 0:
             raise Error("LocalClientRunner: invalid configuration")
@@ -35,6 +56,8 @@ struct LocalClientRunner(RoundClient, Copyable, Movable):
         self.labels = labels^
         self.epochs = epochs
         self.batch_size = batch_size
+        self.privacy = privacy.copy()
+
     fn id(self) -> String:
         return self.client_id
 
@@ -45,13 +68,29 @@ struct LocalClientRunner(RoundClient, Copyable, Movable):
         var client = FederatedClient(dim, self.learning_rate)
         client.weights = global_weights.copy()
         _ = client.train_local(self.features, self.labels, self.epochs, self.batch_size)
-        return client.build_update(self.client_id, global_weights, len(self.labels))
+        if not self.privacy:
+            return client.build_update(self.client_id, global_weights, len(self.labels))
+
+        var delta = client.get_parameter_delta(global_weights)
+        for i in range(len(delta)):
+            if isnan(delta[i]) or isinf(delta[i]):
+                return ClientUpdate(self.client_id, List[Float32](), len(self.labels), False)
+
+        var cfg = self.privacy.value().copy()
+        var priv_delta = privatize_delta(delta, cfg.clip_norm, cfg.noise_multiplier)
+        for i in range(len(priv_delta)):
+            if isnan(priv_delta[i]) or isinf(priv_delta[i]):
+                return ClientUpdate(self.client_id, List[Float32](), len(self.labels), False)
+
+        return ClientUpdate(self.client_id, priv_delta^, len(self.labels), True)
+
 
 struct RoundConfig(Copyable, Movable):
     var clients_per_round: Int
     var min_clients: Int
     var round_seed: UInt64
     var max_responses: Int
+
     fn __init__(
         out self,
         clients_per_round: Int,
@@ -66,6 +105,7 @@ struct RoundConfig(Copyable, Movable):
         self.round_seed = round_seed
         self.max_responses = max_responses
 
+
 struct RoundMetrics(Copyable, Movable):
     var round_index: Int
     var selected_count: Int
@@ -74,6 +114,7 @@ struct RoundMetrics(Copyable, Movable):
     var skipped_count: Int
     var accepted_client_ids: List[String]
     var skipped_client_ids: List[String]
+
     fn __init__(
         out self,
         round_index: Int,
@@ -91,11 +132,14 @@ struct RoundMetrics(Copyable, Movable):
         self.skipped_count = skipped_count
         self.accepted_client_ids = accepted_client_ids^
         self.skipped_client_ids = skipped_client_ids^
+
+
 fn _find_client_index[C: RoundClient](clients: List[C], client_id: String) -> Int:
     for i in range(len(clients)):
         if clients[i].id() == client_id:
             return i
     return -1
+
 
 struct FederatedOrchestrator[C: RoundClient](Movable):
     var weights: List[Float32]
@@ -106,6 +150,7 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
             raise Error("FederatedOrchestrator: initial_weights cannot be empty")
         self.weights = initial_weights^
         self.round_index = 0
+
     fn run_round(
         mut self,
         mut registry: ClientRegistry,
@@ -154,7 +199,16 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                 accepted_ids.append(cid)
         var r_idx = self.round_index
         self.round_index += 1
-        return RoundMetrics(r_idx, selected_count, responded, report.accepted_count, len(skipped_ids), accepted_ids^, skipped_ids^)
+        return RoundMetrics(
+            r_idx,
+            selected_count,
+            responded,
+            report.accepted_count,
+            len(skipped_ids),
+            accepted_ids^,
+            skipped_ids^,
+        )
+
     fn run_rounds(
         mut self,
         mut registry: ClientRegistry,
@@ -169,6 +223,8 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
             raise Error("FederatedOrchestrator: num_rounds must be >= 1")
         var history = List[RoundMetrics](capacity=num_rounds)
         for r in range(num_rounds):
-            var cfg = RoundConfig(clients_per_round, min_clients, base_seed + UInt64(r), max_responses)
+            var cfg = RoundConfig(
+                clients_per_round, min_clients, base_seed + UInt64(r), max_responses
+            )
             history.append(self.run_round(registry, clients, cfg))
         return history^

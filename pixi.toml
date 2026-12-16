@@ -13,8 +13,9 @@ test-privacy = "mojo run -I src tests/test_privacy.mojo"
 test-federated-round = "mojo run -I src tests/test_federated_round.mojo"
 test-registry = "mojo run -I src tests/test_registry.mojo"
 test-orchestrator = "mojo run -I src tests/test_orchestrator.mojo"
+test-privacy-round = "mojo run -I src tests/test_privacy_round.mojo"
 test-health = "mojo run -I src tests/test_health.mojo"
-test = { depends-on = ["test-aggregator", "test-local-training", "test-train-local", "test-privacy", "test-federated-round", "test-registry", "test-orchestrator", "test-health"] }
+test = { depends-on = ["test-aggregator", "test-local-training", "test-train-local", "test-privacy", "test-federated-round", "test-registry", "test-orchestrator", "test-privacy-round", "test-health"] }
 spike = "mojo run -I src examples/local_training_spike.mojo"
 build = "mkdir -p build && mojo build -I src examples/local_training_spike.mojo -o build/mojito_spike"
 package = "mkdir -p build && mojo package src/mojito -o build/mojito.mojopkg"
