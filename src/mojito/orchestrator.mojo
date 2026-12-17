@@ -2,21 +2,32 @@ from std.collections import List, Optional
 from std.math import isinf, isnan
 from .aggregator import AggregationReport, ClientUpdate, FedAvg, apply_update
 from .local_training import FederatedClient
-from .privacy import privatize_delta
+from .privacy import add_seeded_gaussian_noise, clip_delta
 from .registry import ClientRegistry
 
 
 struct PrivacyConfig(Copyable, Movable):
     var clip_norm: Float32
     var noise_multiplier: Float32
+    var seed: UInt64
 
-    fn __init__(out self, clip_norm: Float32, noise_multiplier: Float32) raises:
+    fn __init__(
+        out self, clip_norm: Float32, noise_multiplier: Float32, seed: UInt64 = 0
+    ) raises:
         if clip_norm <= 0.0:
             raise Error("PrivacyConfig: clip_norm must be positive")
         if noise_multiplier < 0.0:
             raise Error("PrivacyConfig: noise_multiplier must not be negative")
         self.clip_norm = clip_norm
         self.noise_multiplier = noise_multiplier
+        self.seed = seed
+
+
+fn _fnv1a(text: String) -> UInt64:
+    var h: UInt64 = 0xCBF29CE484222325
+    for b in text.as_bytes():
+        h = (h ^ UInt64(b)) * 0x100000001B3
+    return h
 
 
 trait RoundClient(Copyable, Movable):
@@ -35,6 +46,9 @@ struct LocalClientRunner(RoundClient, Copyable, Movable):
     var epochs: Int
     var batch_size: Int
     var privacy: Optional[PrivacyConfig]
+    # Per-client state, so a run replays exactly and clients with the same
+    # config draw different noise.
+    var noise_state: UInt64
 
     fn __init__(
         out self,
@@ -57,6 +71,9 @@ struct LocalClientRunner(RoundClient, Copyable, Movable):
         self.epochs = epochs
         self.batch_size = batch_size
         self.privacy = privacy.copy()
+        self.noise_state = _fnv1a(client_id)
+        if privacy:
+            self.noise_state ^= privacy.value().seed
 
     fn id(self) -> String:
         return self.client_id
@@ -77,7 +94,10 @@ struct LocalClientRunner(RoundClient, Copyable, Movable):
                 return ClientUpdate(self.client_id, List[Float32](), len(self.labels), False)
 
         var cfg = self.privacy.value().copy()
-        var priv_delta = privatize_delta(delta, cfg.clip_norm, cfg.noise_multiplier)
+        var clipped = clip_delta(delta, cfg.clip_norm)
+        var priv_delta = add_seeded_gaussian_noise(
+            clipped, cfg.noise_multiplier * cfg.clip_norm, self.noise_state
+        )
         for i in range(len(priv_delta)):
             if isnan(priv_delta[i]) or isinf(priv_delta[i]):
                 return ClientUpdate(self.client_id, List[Float32](), len(self.labels), False)

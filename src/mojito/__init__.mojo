@@ -17,6 +17,7 @@ from .orchestrator import (
 )
 from .privacy import (
     add_gaussian_noise,
+    add_seeded_gaussian_noise,
     clip_delta,
     l2_norm,
     privatize_delta,

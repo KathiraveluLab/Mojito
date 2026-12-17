@@ -1,6 +1,7 @@
 from std.collections import List
-from std.math import isinf, isnan, sqrt
+from std.math import cos, isinf, isnan, log, pi, sqrt
 from std.random import randn_float64
+from .registry import _splitmix64
 
 
 fn _l2_norm_f64(values: List[Float32]) -> Float64:
@@ -51,6 +52,24 @@ fn add_gaussian_noise(delta: List[Float32], stddev: Float32) raises -> List[Floa
         return out^
     for i in range(len(out)):
         out[i] = out[i] + Float32(randn_float64(0.0, Float64(stddev)))
+    return out^
+
+
+fn add_seeded_gaussian_noise(
+    delta: List[Float32], stddev: Float32, mut state: UInt64
+) raises -> List[Float32]:
+    """Adds Gaussian noise drawn from state, so the same state gives the same noise."""
+    if stddev < 0.0:
+        raise Error("add_seeded_gaussian_noise: stddev must not be negative")
+    var out = delta.copy()
+    if stddev == 0.0:
+        return out^
+    for i in range(len(out)):
+        # Box-Muller; u1 is in (0, 1], so log(u1) never sees 0.
+        var u1 = Float64((_splitmix64(state) >> 11) + 1) / Float64(1 << 53)
+        var u2 = Float64(_splitmix64(state) >> 11) / Float64(1 << 53)
+        var z = sqrt(-2.0 * log(u1)) * cos(2.0 * pi * u2)
+        out[i] = out[i] + Float32(z * Float64(stddev))
     return out^
 
 
