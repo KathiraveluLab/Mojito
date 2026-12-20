@@ -28,3 +28,22 @@ jobs:
           cache: true
       - run: pixi run test
       - run: pixi run package
+
+  asan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          pixi-version: v0.86.0
+          locked: true
+          cache: true
+      - name: Run tests under AddressSanitizer
+        run: |
+          set -euo pipefail
+          mkdir -p build/asan
+          for f in tests/test_*.mojo; do
+            name=$(basename "$f" .mojo)
+            pixi run mojo build --sanitize address -Xlinker -lm -I src "$f" -o "build/asan/$name"
+            "build/asan/$name"
+          done
