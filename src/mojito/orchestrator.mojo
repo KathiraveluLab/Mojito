@@ -134,6 +134,7 @@ struct RoundMetrics(Copyable, Movable):
     var skipped_count: Int
     var accepted_client_ids: List[String]
     var skipped_client_ids: List[String]
+    var capped_client_ids: List[String]
 
     fn __init__(
         out self,
@@ -144,6 +145,7 @@ struct RoundMetrics(Copyable, Movable):
         skipped_count: Int,
         var accepted_client_ids: List[String],
         var skipped_client_ids: List[String],
+        var capped_client_ids: List[String] = List[String](),
     ):
         self.round_index = round_index
         self.selected_count = selected_count
@@ -152,6 +154,7 @@ struct RoundMetrics(Copyable, Movable):
         self.skipped_count = skipped_count
         self.accepted_client_ids = accepted_client_ids^
         self.skipped_client_ids = skipped_client_ids^
+        self.capped_client_ids = capped_client_ids^
 
 
 fn _find_client_index[C: RoundClient](clients: List[C], client_id: String) -> Int:
@@ -186,21 +189,27 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
             limit = config.max_responses
         var updates = List[ClientUpdate](capacity=limit)
         var pre_skipped = List[String]()
+        var capped_ids = List[String]()
         var responded = 0
         for i in range(selected_count):
             var cid = selected_ids[i]
             if i >= limit:
-                pre_skipped.append(cid)
+                capped_ids.append(cid)
                 continue
             var idx = _find_client_index(clients, cid)
             if idx == -1:
                 pre_skipped.append(cid)
                 continue
-            updates.append(clients[idx].run_round(self.weights))
-            responded += 1
+            try:
+                updates.append(clients[idx].run_round(self.weights))
+                responded += 1
+            except:
+                pre_skipped.append(cid)
         if responded < config.min_clients:
             raise Error("FederatedOrchestrator: insufficient responses")
         var report: AggregationReport = FedAvg().aggregate_with_report(updates)
+        if report.accepted_count < config.min_clients:
+            raise Error("FederatedOrchestrator: insufficient accepted updates")
         apply_update(self.weights, report.delta)
         var skipped_ids = List[String]()
         for i in range(len(pre_skipped)):
@@ -227,6 +236,7 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
             len(skipped_ids),
             accepted_ids^,
             skipped_ids^,
+            capped_ids^,
         )
 
     fn run_rounds(
