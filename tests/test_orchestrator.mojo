@@ -16,6 +16,8 @@ from mojito.orchestrator import (
     RoundConfig,
 )
 from mojito.registry import ClientRegistry
+
+
 def _client_data(
     c: Int, n: Int, dim: Int, num_clients: Int, het: Float32
 ) -> Tuple[List[Float32], List[Float32]]:
@@ -32,11 +34,14 @@ def _client_data(
             y += x * w_true
         labels.append(y)
     return (features^, labels^)
+
+
 def _make_registry() raises -> ClientRegistry:
     var registry = ClientRegistry()
     for c in range(5):
         registry.register("client_" + String(c))
     return registry^
+
 
 def _make_runners() raises -> List[LocalClientRunner]:
     var runners = List[LocalClientRunner](capacity=5)
@@ -45,6 +50,8 @@ def _make_runners() raises -> List[LocalClientRunner]:
         var data = _client_data(c, 200, 8, 5, 1.0)
         runners.append(LocalClientRunner(cid, 0.3, data[0].copy(), data[1].copy(), 5, 200))
     return runners^
+
+
 def test_one_and_three_rounds_match_numpy_reference() raises:
     var expected_r1: List[Float32] = [
         0.07529947, -0.01631286, -0.01452847, 0.09863117,
@@ -73,6 +80,7 @@ def test_one_and_three_rounds_match_numpy_reference() raises:
     for j in range(8):
         assert_almost_equal(orch1.weights[j], expected_r1[j], atol=1e-5)
 
+
 def test_deterministic_seeding_across_rounds() raises:
     var r_a = _make_registry()
     var c_a = _make_runners()
@@ -90,6 +98,8 @@ def test_deterministic_seeding_across_rounds() raises:
         assert_equal(len(h_a[r].accepted_client_ids), len(h_b[r].accepted_client_ids))
         for k in range(len(h_a[r].accepted_client_ids)):
             assert_equal(h_a[r].accepted_client_ids[k], h_b[r].accepted_client_ids[k])
+
+
 struct MockTraitClient(RoundClient, Copyable, Movable):
     var client_id: String
     var delta_val: Float32
@@ -113,6 +123,8 @@ struct MockTraitClient(RoundClient, Copyable, Movable):
         for _ in range(len(global_weights)):
             d.append(self.delta_val)
         return ClientUpdate(self.client_id, d^, 10, True)
+
+
 def test_diverged_client_skipped_and_reported() raises:
     var registry = ClientRegistry()
     registry.register("healthy_1")
@@ -132,6 +144,7 @@ def test_diverged_client_skipped_and_reported() raises:
         assert_false(isnan(orch.weights[j]))
         assert_almost_equal(orch.weights[j], Float32(1.5), atol=1e-6)
 
+
 def test_blacklisted_excluded_and_response_cap() raises:
     var registry = ClientRegistry()
     registry.register("c0")
@@ -149,12 +162,73 @@ def test_blacklisted_excluded_and_response_cap() raises:
         assert_equal(history[r].selected_count, 2)
         assert_equal(history[r].responded_count, 1)
         assert_equal(history[r].accepted_count, 1)
-        assert_equal(history[r].skipped_count, 1)
+        assert_equal(history[r].skipped_count, 0)
+        assert_equal(len(history[r].capped_client_ids), 1)
         assert_true(history[r].accepted_client_ids[0] != "c2")
-        assert_true(history[r].skipped_client_ids[0] != "c2")
+        assert_true(history[r].capped_client_ids[0] != "c2")
     assert_almost_equal(orch.weights[0], Float32(0.3), atol=1e-6)
     with assert_raises():
         _ = orch.run_round(registry, clients, RoundConfig(3, 3, 1))
+
+
+struct FailingTraitClient(RoundClient, Copyable, Movable):
+    var client_id: String
+    var delta_val: Float32
+    var should_raise: Bool
+    var fail_flag: Bool
+
+    fn __init__(
+        out self,
+        client_id: String,
+        delta_val: Float32,
+        should_raise: Bool = False,
+        fail_flag: Bool = False,
+    ):
+        self.client_id = client_id
+        self.delta_val = delta_val
+        self.should_raise = should_raise
+        self.fail_flag = fail_flag
+
+    fn id(self) -> String:
+        return self.client_id
+
+    fn run_round(mut self, global_weights: List[Float32]) raises -> ClientUpdate:
+        if self.should_raise:
+            raise Error("simulated client error")
+        var d = List[Float32](length=len(global_weights), fill=self.delta_val)
+        return ClientUpdate(self.client_id, d^, 10, not self.fail_flag)
+
+
+def test_raising_client_is_skipped_and_round_completes() raises:
+    var registry = ClientRegistry()
+    registry.register("ok_1")
+    registry.register("ok_2")
+    registry.register("bad_1")
+    var clients = List[FailingTraitClient](capacity=3)
+    clients.append(FailingTraitClient("ok_1", 0.5))
+    clients.append(FailingTraitClient("ok_2", 1.5))
+    clients.append(FailingTraitClient("bad_1", 0.0, should_raise=True))
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=4, fill=0.0))
+    var metrics = orch.run_round(registry, clients, RoundConfig(3, 2, 11))
+    assert_equal(metrics.responded_count, 2)
+    assert_equal(metrics.accepted_count, 2)
+    assert_equal(metrics.skipped_count, 1)
+    assert_equal(metrics.skipped_client_ids[0], "bad_1")
+    assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+
+
+def test_quorum_counts_accepted_updates_not_raw_responses() raises:
+    var registry = ClientRegistry()
+    registry.register("ok_1")
+    registry.register("fail_1")
+    var clients = List[FailingTraitClient](capacity=2)
+    clients.append(FailingTraitClient("ok_1", 5.0))
+    clients.append(FailingTraitClient("fail_1", 0.0, fail_flag=True))
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=4, fill=1.0))
+    with assert_raises():
+        _ = orch.run_round(registry, clients, RoundConfig(2, 2, 7))
+    assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+
 
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
