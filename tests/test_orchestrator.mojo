@@ -415,5 +415,54 @@ def test_run_rounds_with_health_raises_when_bench_cannot_help() raises:
         _ = orch.run_rounds(registry, clients, health, 3, 3, 3, 7)
 
 
+def test_oversized_update_is_skipped_and_client_benched() raises:
+    var registry = ClientRegistry()
+    registry.register("c0")
+    registry.register("c1")
+    registry.register("c2")
+    var clients = List[FailingTraitClient]()
+    clients.append(FailingTraitClient("c0", 1.0))
+    clients.append(FailingTraitClient("c1", 1.0))
+    clients.append(FailingTraitClient("c2", 1e37))
+    var health = ClientHealth(2, 5)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var history = orch.run_rounds(
+        registry, clients, health, 3, 3, 2, 7, max_delta_norm=10.0
+    )
+    assert_equal(len(history), 3)
+    assert_equal(history[0].skipped_client_ids[0], "c2")
+    assert_true("c2" in registry.blacklisted)
+    assert_almost_equal(orch.weights[0], 3.0)
+
+
+def _train_with_wrong_unit_client(max_delta_norm: Float32) raises -> Float32:
+    """Three clients learn y = 2x. c2 stores x ten times too large, so its training diverges."""
+    var registry = ClientRegistry()
+    var clients = List[LocalClientRunner]()
+    for i in range(3):
+        var unit = Float32(10.0) if i == 2 else Float32(1.0)
+        var features: List[Float32] = [1.0 * unit, -1.0 * unit, 0.5 * unit, -0.5 * unit]
+        var labels: List[Float32] = [2.0, -2.0, 1.0, -1.0]
+        var cid = "c" + String(i)
+        registry.register(cid)
+        clients.append(LocalClientRunner(cid, 0.1, features^, labels^, 5, 2))
+    var health = ClientHealth(2, 50)
+    var orch = FederatedOrchestrator[LocalClientRunner](List[Float32](length=1, fill=0.0))
+    _ = orch.run_rounds(
+        registry, clients, health, 15, 3, 2, 7, max_delta_norm=max_delta_norm
+    )
+    return orch.weights[0]
+
+
+def test_max_delta_norm_keeps_diverged_client_out_of_the_model() raises:
+    assert_true(abs(_train_with_wrong_unit_client(0.0)) > 1000.0)
+    assert_almost_equal(_train_with_wrong_unit_client(5.0), 2.0, atol=1e-2)
+
+
+def test_round_config_rejects_bad_max_delta_norm() raises:
+    with assert_raises(contains="max_delta_norm"):
+        _ = RoundConfig(2, 1, 7, max_delta_norm=-1.0)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

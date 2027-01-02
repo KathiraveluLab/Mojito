@@ -3,7 +3,7 @@ from std.math import isinf, isnan
 from .aggregator import AggregationReport, ClientUpdate, FedAvg, apply_update
 from .health import ClientHealth
 from .local_training import FederatedClient
-from .privacy import add_seeded_gaussian_noise, clip_delta
+from .privacy import _l2_norm_f64, add_seeded_gaussian_noise, clip_delta
 from .registry import ClientRegistry
 
 
@@ -117,6 +117,8 @@ struct RoundConfig(Copyable, Movable):
     var min_clients: Int
     var round_seed: UInt64
     var max_responses: Int
+    # Updates with a larger L2 norm are skipped. 0 means no limit.
+    var max_delta_norm: Float32
 
     fn __init__(
         out self,
@@ -124,13 +126,17 @@ struct RoundConfig(Copyable, Movable):
         min_clients: Int,
         round_seed: UInt64,
         max_responses: Int = 0,
+        max_delta_norm: Float32 = 0.0,
     ) raises:
         if min_clients < 1 or min_clients > clients_per_round or max_responses < 0:
             raise Error("RoundConfig: invalid selection or response bounds")
+        if isnan(max_delta_norm) or isinf(max_delta_norm) or max_delta_norm < 0.0:
+            raise Error("RoundConfig: max_delta_norm must be finite and not negative")
         self.clients_per_round = clients_per_round
         self.min_clients = min_clients
         self.round_seed = round_seed
         self.max_responses = max_responses
+        self.max_delta_norm = max_delta_norm
 
 
 struct RoundMetrics(Copyable, Movable):
@@ -216,6 +222,12 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                 responded += 1
                 if update.success and len(update.delta) != len(self.weights):
                     pre_skipped.append(cid)
+                elif (
+                    update.success
+                    and config.max_delta_norm > 0.0
+                    and _l2_norm_f64(update.delta) > Float64(config.max_delta_norm)
+                ):
+                    pre_skipped.append(cid)
                 else:
                     updates.append(update^)
             except:
@@ -269,13 +281,18 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
         min_clients: Int,
         base_seed: UInt64,
         max_responses: Int = 0,
+        max_delta_norm: Float32 = 0.0,
     ) raises -> List[RoundMetrics]:
         if num_rounds < 1:
             raise Error("FederatedOrchestrator: num_rounds must be >= 1")
         var history = List[RoundMetrics](capacity=num_rounds)
         for r in range(num_rounds):
             var cfg = RoundConfig(
-                clients_per_round, min_clients, base_seed + UInt64(r), max_responses
+                clients_per_round,
+                min_clients,
+                base_seed + UInt64(r),
+                max_responses,
+                max_delta_norm,
             )
             history.append(self.run_round(registry, clients, cfg))
         return history^
@@ -290,13 +307,18 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
         min_clients: Int,
         base_seed: UInt64,
         max_responses: Int = 0,
+        max_delta_norm: Float32 = 0.0,
     ) raises -> List[RoundMetrics]:
         if num_rounds < 1:
             raise Error("FederatedOrchestrator: num_rounds must be >= 1")
         var history = List[RoundMetrics](capacity=num_rounds)
         for r in range(num_rounds):
             var cfg = RoundConfig(
-                clients_per_round, min_clients, base_seed + UInt64(r), max_responses
+                clients_per_round,
+                min_clients,
+                base_seed + UInt64(r),
+                max_responses,
+                max_delta_norm,
             )
             var reachable = len(registry.active)
             for cid in health.benched.keys():
