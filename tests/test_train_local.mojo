@@ -174,5 +174,56 @@ def test_failed_update_is_skipped_by_fedavg() raises:
         assert_almost_equal(result[j], expected[j], atol=1e-6)
 
 
+def _scalar_train_reference(
+    dim: Int,
+    lr: Float32,
+    features: List[Float32],
+    labels: List[Float32],
+    epochs: Int,
+    batch_size: Int,
+) -> Tuple[List[Float32], Float32]:
+    var w = List[Float32](capacity=dim)
+    for _ in range(dim):
+        w.append(0.01)
+    var n = len(labels)
+    var last_loss: Float32 = 0.0
+    for _ in range(epochs):
+        var total: Float32 = 0.0
+        var start = 0
+        while start < n:
+            var count = batch_size
+            if start + count > n:
+                count = n - start
+            var grad = List[Float32](capacity=dim)
+            for _ in range(dim):
+                grad.append(0.0)
+            for i in range(start, start + count):
+                var pred: Float32 = 0.0
+                for j in range(dim):
+                    pred += w[j] * features[i * dim + j]
+                var err = pred - labels[i]
+                total += err * err
+                for j in range(dim):
+                    grad[j] += 2.0 * err * features[i * dim + j] / Float32(count)
+            for j in range(dim):
+                w[j] -= lr * grad[j]
+            start += count
+        last_loss = total / Float32(n)
+    return (w^, last_loss)
+
+
+def test_non_aligned_dims_match_scalar_reference() raises:
+    var dims: List[Int] = [1, 3, 10, 17]
+    for d_idx in range(len(dims)):
+        var dim = dims[d_idx]
+        var data = _make_data(35, dim)
+        var client = FederatedClient(dim, 0.2)
+        var loss = client.train_local(data[0], data[1], 3, 12)
+        var expected = _scalar_train_reference(dim, 0.2, data[0], data[1], 3, 12)
+        assert_almost_equal(loss, expected[1], atol=1e-5)
+        for j in range(dim):
+            assert_almost_equal(client.weights[j], expected[0][j], atol=1e-5)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

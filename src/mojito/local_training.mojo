@@ -70,26 +70,55 @@ struct FederatedClient:
 
         return delta^
 
-    fn _batch_step(mut self, features: List[Float32], labels: List[Float32], start: Int, count: Int, dim: Int) -> Float32:
+    fn _batch_step(
+        mut self,
+        features: List[Float32],
+        labels: List[Float32],
+        start: Int,
+        count: Int,
+        dim: Int,
+        mut grad: List[Float32],
+    ) -> Float32:
         """
         One gradient-descent step on a linear model with squared loss, using the
         examples start .. start + count - 1. Returns the sum of squared errors
         before the update.
         """
-        var grad = List[Float32](capacity=dim)
-        for _ in range(dim):
-            grad.append(0.0)
+        var simd_end = dim - (dim % 8)
+        var w_ptr = self.weights.unsafe_ptr()
+        var f_ptr = features.unsafe_ptr()
+        var g_ptr = grad.unsafe_ptr()
+
+        var zero = SIMD[DType.float32, 8](0.0)
+        for j in range(0, simd_end, 8):
+            g_ptr.store[8](j, zero)
+        for j in range(simd_end, dim):
+            grad[j] = 0.0
+
+        var scale_base = Float32(2.0) / Float32(count)
         var sq_err_sum: Float32 = 0.0
         for i in range(start, start + count):
-            var pred: Float32 = 0.0
-            for j in range(dim):
-                pred += self.weights[j] * features[i * dim + j]
+            var row_off = i * dim
+            var pred_vec = SIMD[DType.float32, 8](0.0)
+            for j in range(0, simd_end, 8):
+                pred_vec += w_ptr.load[8](j) * f_ptr.load[8](row_off + j)
+            var pred = pred_vec.reduce_add()
+            for j in range(simd_end, dim):
+                pred += self.weights[j] * features[row_off + j]
+
             var err = pred - labels[i]
             sq_err_sum += err * err
-            for j in range(dim):
-                grad[j] += 2.0 * err * features[i * dim + j] / Float32(count)
-        for j in range(dim):
-            self.weights[j] -= self.learning_rate * grad[j]
+            var coeff = err * scale_base
+            for j in range(0, simd_end, 8):
+                g_ptr.store[8](j, g_ptr.load[8](j) + coeff * f_ptr.load[8](row_off + j))
+            for j in range(simd_end, dim):
+                grad[j] += coeff * features[row_off + j]
+
+        var lr = self.learning_rate
+        for j in range(0, simd_end, 8):
+            w_ptr.store[8](j, w_ptr.load[8](j) - lr * g_ptr.load[8](j))
+        for j in range(simd_end, dim):
+            self.weights[j] -= lr * grad[j]
         return sq_err_sum
 
     fn train_local(mut self, features: List[Float32], labels: List[Float32], epochs: Int, batch_size: Int) raises -> Float32:
@@ -107,6 +136,8 @@ struct FederatedClient:
             raise Error("train_local: len(features) must equal len(labels) * len(weights)")
         if epochs < 1 or batch_size < 1:
             raise Error("train_local: epochs and batch_size must be at least 1")
+        var grad = List[Float32](capacity=dim)
+        grad.resize(dim, 0.0)
         var last_loss: Float32 = 0.0
         for _ in range(epochs):
             var total: Float32 = 0.0
@@ -115,7 +146,7 @@ struct FederatedClient:
                 var count = batch_size
                 if start + count > n:
                     count = n - start
-                total += self._batch_step(features, labels, start, count, dim)
+                total += self._batch_step(features, labels, start, count, dim, grad)
                 start += count
             last_loss = total / Float32(n)
         return last_loss
