@@ -75,7 +75,7 @@ The project recently reached a milestone with the implementation of a pure Mojo 
 - **Features:** 
     - **SIMD-Optimized:** Direct hardware mapping for weight updates.
     - **No Python Overhead:** 100% Mojo-native code for minimal container footprints.
-    - **Differential Privacy Ready:** Structured to support noise-injection for gradient protection.
+    - **Privacy Step (prototype):** `src/mojito/privacy.mojo` clips each update to a norm bound and adds Gaussian noise. There is no formal differential privacy guarantee yet: no privacy accounting, and the random generator is not cryptographically secure.
 
 ### Running the Spike
 
